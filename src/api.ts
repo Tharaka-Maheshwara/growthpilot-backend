@@ -1,3 +1,4 @@
+import {socialAccounts} from './social.ts'
 import {createServer} from 'node:http'
 import {origin,ready,session} from './session.ts'
 
@@ -18,7 +19,7 @@ export function createApi(){
       if(req.method==='GET' && route==='/api/health') return json(200,{ready})
       const reading=req.method==='GET' && route==='/api/workspace'
       if(!reading){
-        if(req.method!=='POST'||!['/api/login','/api/logout','/api/save'].includes(route||'')) return json(404,{error:'Unknown route'})
+        if(req.method!=='POST'||!['/api/login','/api/logout','/api/save','/api/social'].includes(route||'')) return json(404,{error:'Unknown route'})
         if(req.headers.origin!==origin) return json(403,{error:'Invalid origin'})
         if(req.headers['content-type']?.split(';')[0]!=='application/x-www-form-urlencoded') return json(415,{error:'Expected form'})
       }
@@ -46,9 +47,17 @@ export function createApi(){
         return error?json(502,{error:'Sign-out failed. Retry.'}):redirect('/login')
       }
       const {data:{user}}=await db.auth.getUser()
-      if(!user) return reading?json(401,{error:'Sign in required'}):redirect('/login')
+      if(!user) return (reading||route==='/api/social')?json(401,{error:'Sign in required'}):redirect('/login')
       const {data:workspace,error}=await db.from('workspaces').select('id,name').eq('owner_id',user.id).maybeSingle()
       if(error) return json(502,{error:'Workspace unavailable'})
+      if(route==='/api/social'){
+        if(!workspace) return json(403,{error:'Workspace required'})
+        try {
+          return json(200,await socialAccounts(workspace.id,form))
+        } catch {
+          return json(502,{error:'Unable to update social accounts'})
+        }
+      }
       if(reading){
         const drafts=workspace?await db.from('drafts').select('id,headline,offer')
           .eq('workspace_id',workspace.id).order('created_at',{ascending:false}).limit(20):null
