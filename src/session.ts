@@ -6,11 +6,15 @@ export const ready = Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_PU
 
 export function session(req:IncomingMessage,res:ServerResponse) {
   const headers:string[] = []
+  // A recovery code exchange and password update share one request.
+  const jar = new Map(parseCookieHeader(req.headers.cookie || '').map(c=>[c.name,c.value ?? '']))
   return createServerClient(process.env.SUPABASE_URL!,process.env.SUPABASE_PUBLISHABLE_KEY!,{
     cookies:{
-      getAll:()=>parseCookieHeader(req.headers.cookie || '').map(({name,value})=>({name,value:value ?? ''})),
+      getAll:()=>Array.from(jar, ([name,value])=>({name,value})),
       setAll(items){
         for(const {name,value,options} of items){
+          if(value) jar.set(name,value)
+          else jar.delete(name)
           headers.push(serializeCookieHeader(name,value,{
             ...options,httpOnly:true,sameSite:'lax',secure:origin.startsWith('https:')
           }))

@@ -1,3 +1,5 @@
+import { emailAccess } from './email-access.ts'
+import { authenticate } from './authentication.ts'
 import {socialAccounts} from './social.ts'
 import {createServer} from 'node:http'
 import {origin,ready,session} from './session.ts'
@@ -16,10 +18,18 @@ export function createApi(){
     }
     try{
       const route=req.url
-      if(req.method==='GET' && route==='/api/health') return json(200,{ready})
+      if(req.method==='GET' && route==='/api/health') return json(200,ready ? {ready,google:process.env.GOOGLE_AUTH_ENABLED==='true'} : {ready})
+      const callback = req.method === 'GET' && route?.split('?')[0] === '/api/auth/callback'
+      if (callback) {
+        res.setHeader('Referrer-Policy', 'no-referrer')
+        const code = new URLSearchParams(route?.split('?')[1]).get('code')
+        if (!ready || !code || code.length > 2048) return redirect('/login?error=google')
+        const {data,error} = await session(req,res).auth.exchangeCodeForSession(code)
+        return redirect(!error && data.session ? '/workspace' : '/login?error=google')
+      }
       const reading=req.method==='GET' && route==='/api/workspace'
       if(!reading){
-        if(req.method!=='POST'||!['/api/login','/api/logout','/api/save','/api/social'].includes(route||'')) return json(404,{error:'Unknown route'})
+        if(req.method!=='POST'||!['/api/access','/api/login','/api/logout','/api/save','/api/social'].includes(route||'')) return json(404,{error:'Unknown route'})
         if(req.headers.origin!==origin) return json(403,{error:'Invalid origin'})
         if(req.headers['content-type']?.split(';')[0]!=='application/x-www-form-urlencoded') return json(415,{error:'Expected form'})
       }
@@ -32,18 +42,19 @@ export function createApi(){
       }
       const form=new URLSearchParams(body)
       const value=(key:string)=>form.get(key)?.trim()||''
+      if(route==='/api/access'){
+        const result = await emailAccess(db.auth, form)
+        return json(result.status, {step:result.step})
+      }
       if(route==='/api/login'){
-        const email=value('email')
-        if(email.length>254||!email.includes('@')) return redirect('/login?error=1')
-        if(form.has('token')){
-          const {error}=await db.auth.verifyOtp({email,token:value('token'),type:'email'})
-          return redirect(error?'/login?code=1&error=1':'/workspace')
+        try {
+          return redirect(await authenticate(db.auth,form))
+        } catch {
+          return redirect('/login?error=unavailable')
         }
-        const {error}=await db.auth.signInWithOtp({email})
-        return redirect(error?'/login?error=1':'/login?code=1')
       }
       if(route==='/api/logout'){
-        const {error}=await db.auth.signOut({scope:'local'})
+        const {error}=await db.auth.signOut({scope:value('scope')==='global'?'global':'local'})
         return error?json(502,{error:'Sign-out failed. Retry.'}):redirect('/login')
       }
       const {data:{user}}=await db.auth.getUser()
@@ -62,7 +73,7 @@ export function createApi(){
         const drafts=workspace?await db.from('drafts').select('id,headline,offer')
           .eq('workspace_id',workspace.id).order('created_at',{ascending:false}).limit(20):null
         if(drafts?.error) return json(502,{error:'Drafts unavailable'})
-        return json(200,{email:user.email,workspace,drafts:drafts?.data||[]})
+        return json(200,{email:user.email,businessName:typeof user.user_metadata?.business_name==='string'?user.user_metadata.business_name.slice(0,80):'',workspace,drafts:drafts?.data||[]})
       }
       const name=value('name'),headline=value('headline'),offer=value('offer')
       if(workspace?(!headline||!offer||headline.length>120||offer.length>160):(!name||name.length>80))
